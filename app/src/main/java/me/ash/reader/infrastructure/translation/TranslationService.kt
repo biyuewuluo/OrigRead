@@ -122,6 +122,7 @@ class TranslationService @Inject constructor(
         content: String,
         target: TranslationTarget? = null,
         targetLanguageOverride: String? = null,
+        onStreamUpdate: (TranslationStreamUpdate) -> Unit = {},
     ): TranslationDocument =
         withContext(ioDispatcher) {
             val settings = settingsRepository.current()
@@ -162,14 +163,43 @@ class TranslationService @Inject constructor(
                             config = settingsRepository.runtimeConfig(type),
                         )
                     }
-                    is TranslationTarget.Ai ->
+                    is TranslationTarget.Ai -> {
+                        var lastStreamed: List<String?>? = null
+                        val reportStream: (List<String?>) -> Unit = { partial ->
+                            if (partial != lastStreamed && partial.any { !it.isNullOrBlank() }) {
+                                lastStreamed = partial
+                                val translatedTitle =
+                                    if (hasTitle) partial.firstOrNull()?.takeIf(String::isNotBlank)
+                                    else null
+                                val translatedBlocks =
+                                    if (hasTitle) partial.drop(1) else partial
+                                if (translatedBlocks.size == prepared.texts.size) {
+                                    val displayMode = settingsRepository.current().displayMode
+                                    onStreamUpdate(
+                                        TranslationStreamUpdate(
+                                            translatedTitle = translatedTitle,
+                                            translatedBlocks = translatedBlocks,
+                                            displayMode = displayMode,
+                                            translatedContent =
+                                                contentProcessor.renderProgressive(
+                                                    prepared,
+                                                    translatedBlocks,
+                                                    displayMode,
+                                                ),
+                                        )
+                                    )
+                                }
+                            }
+                        }
                         translateTextsWithAi(
                             articleTitle = title,
                             target = actualTarget,
                             texts = sourceTexts,
                             targetLanguage = targetLanguage,
                             systemPrompt = promptCustomization.systemPrompt,
+                            onPartial = reportStream,
                         )
+                    }
                 }
             val translatedTitle = if (hasTitle) translated.texts.first() else title
             val translatedBlocks = translated.texts.drop(if (hasTitle) 1 else 0)
@@ -264,6 +294,7 @@ class TranslationService @Inject constructor(
         targetLanguage: String,
         systemPrompt: String,
         useContinuityContext: Boolean = true,
+        onPartial: (List<String?>) -> Unit = {},
     ): TranslationBatchResult {
         val aiSettings = aiSettingsRepository.current()
         if (!aiSettings.enabled) {
@@ -286,10 +317,13 @@ class TranslationService @Inject constructor(
 
         val segments = TranslationSegmenter.splitAll(texts, AI_MAX_SEGMENT_CHARACTERS)
         val translatedSegments = mutableListOf<String>()
+        // 与 segments 对齐的预览状态；null 表示该片段尚未返回译文。批次完成后会被严格解析结果覆盖。
+        val segmentTranslations = arrayOfNulls<String>(segments.size)
         val continuityContext = ArrayDeque<Pair<String, String>>()
         var index = 0
         while (index < segments.size) {
             currentCoroutineContext().ensureActive()
+            val batchStart = index
             val batch = mutableListOf<TranslationSegmenter.Segment>()
             var characters = 0
             while (index < segments.size && batch.size < AI_MAX_BATCH_ITEMS) {
@@ -301,9 +335,12 @@ class TranslationService @Inject constructor(
                 characters += segment.text.length
                 index++
             }
+            val rawResponse = StringBuilder()
+            var lastPartial: List<String?>? = null
+            var lastPartialEmitNanos = 0L
             val raw =
                 try {
-                    aiProvider.completeCancellable(
+                    aiProvider.streamDetailedCancellable(
                         systemPrompt = systemPrompt,
                         userPrompt =
                             buildAiTranslationUserPrompt(
@@ -316,7 +353,39 @@ class TranslationService @Inject constructor(
                                 providerId = profile.id,
                                 modelOverride = target.model,
                             ),
-                    )
+                        onDelta = { delta ->
+                            if (delta.content.isNotEmpty()) {
+                                rawResponse.append(delta.content)
+                                val partial =
+                                    parsePartialAiTranslationResponse(
+                                        rawResponse.toString(),
+                                        batch.size,
+                                    )
+                                if (partial != lastPartial) {
+                                    lastPartial = partial
+                                    partial.forEachIndexed { batchIndex, translated ->
+                                        segmentTranslations[batchStart + batchIndex] = translated
+                                    }
+                                    val now = System.nanoTime()
+                                    if (
+                                        partial.any { !it.isNullOrBlank() } &&
+                                            (lastPartialEmitNanos == 0L ||
+                                            now - lastPartialEmitNanos >=
+                                                AI_TRANSLATION_STREAM_UI_INTERVAL_NANOS)
+                                    ) {
+                                        lastPartialEmitNanos = now
+                                        onPartial(
+                                            mergePartialTranslations(
+                                                segments,
+                                                segmentTranslations,
+                                                texts.size,
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                    ).content
                 } catch (error: AiException) {
                     throw TranslationException(
                         error.code.toTranslationErrorCode(),
@@ -326,6 +395,17 @@ class TranslationService @Inject constructor(
                 }
             val batchTranslations = parseAiTranslationResponse(raw, batch.size)
             translatedSegments += batchTranslations
+            batchTranslations.forEachIndexed { batchIndex, translated ->
+                segmentTranslations[batchStart + batchIndex] = translated
+            }
+            // 批次严格解析完成后立即补发一次快照，避免节流窗口内最后一个片段停留在旧预览。
+            onPartial(
+                mergePartialTranslations(
+                    segments,
+                    segmentTranslations,
+                    texts.size,
+                )
+            )
             batch.zip(batchTranslations).forEach { (segment, translatedText) ->
                 continuityContext += segment.text to translatedText
                 while (
@@ -459,7 +539,26 @@ class TranslationService @Inject constructor(
         private const val AI_MAX_BATCH_ITEMS = 24
         private const val AI_CONTEXT_MAX_ITEMS = 4
         private const val AI_CONTEXT_MAX_CHARACTERS = 2_000
+        /** 流式预览节流间隔；首个译文片段立即展示，之后限制 Compose / WebView 更新频率。 */
+        private const val AI_TRANSLATION_STREAM_UI_INTERVAL_NANOS = 120_000_000L
     }
+}
+
+/** 把各片段译文按原始块索引拼接；尚未完整到达的长段落也先展示已经到达的前缀。 */
+private fun mergePartialTranslations(
+    segments: List<TranslationSegmenter.Segment>,
+    translatedSegments: Array<String?>,
+    sourceCount: Int,
+): List<String?> {
+    val builders = arrayOfNulls<StringBuilder>(sourceCount)
+    segments.forEachIndexed { segmentIndex, segment ->
+        val translated = translatedSegments.getOrNull(segmentIndex) ?: return@forEachIndexed
+        val builder =
+            builders[segment.sourceIndex]
+                ?: StringBuilder().also { builders[segment.sourceIndex] = it }
+        builder.append(translated)
+    }
+    return builders.map { builder -> builder?.toString()?.takeIf(String::isNotBlank) }
 }
 
 private fun AiErrorCode.toTranslationErrorCode(): TranslationErrorCode =

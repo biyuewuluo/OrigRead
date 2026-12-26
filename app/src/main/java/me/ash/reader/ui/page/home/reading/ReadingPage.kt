@@ -432,10 +432,20 @@ fun ReadingPage(
 
     var bringToTop by remember { mutableStateOf(false) }
 
+    val activeStreamingTranslation =
+        translationState.streamingTranslation?.takeIf { translationState.isLoading }
     val visibleTranslation =
-        translationState.document.takeIf { translationState.showTranslation }
-    val displayedTitle = visibleTranslation?.translatedTitle ?: readerState.title
-    val displayedContent = visibleTranslation?.translatedContent ?: readerState.content.text.orEmpty()
+        translationState.document.takeIf {
+            translationState.showTranslation && activeStreamingTranslation == null
+        }
+    val displayedTitle =
+        activeStreamingTranslation?.translatedTitle
+            ?: visibleTranslation?.translatedTitle
+            ?: readerState.title
+    val displayedContent =
+        activeStreamingTranslation?.translatedContent
+            ?: visibleTranslation?.translatedContent
+            ?: readerState.content.text.orEmpty()
     val articleAssistantContext =
         readerState.articleId?.let { articleId ->
             ArticleAssistantContext(
@@ -805,8 +815,12 @@ fun ReadingPage(
                 if (readerState.articleId != null) {
                     // Content
                     ReaderAnimatedContent(state = readerState) { sceneState, revealModifier ->
-                        sceneState.run {
+                            sceneState.run {
                                 val isCurrentScene = articleId == readerState.articleId
+                                val sceneStreamingTranslation =
+                                    if (isCurrentScene) activeStreamingTranslation else null
+                                val sceneTranslation =
+                                    if (isCurrentScene) visibleTranslation else null
                                 val sceneCanLoadNext = isCurrentScene && nextArticle != null
                                 val sceneCanLoadPrevious = isCurrentScene && previousArticle != null
                                 val state =
@@ -957,13 +971,28 @@ fun ReadingPage(
                                                 topBarSpacerHeight = 64.dp + summaryReservedHeight,
                                                 topContentPadding = paddings.calculateTopPadding(),
                                                 content =
-                                                    if (isCurrentScene && translationState.showTranslation) {
-                                                        visibleTranslation?.translatedContent
-                                                            ?: content.text.orEmpty()
-                                                    } else {
-                                                        content.text.orEmpty()
+                                                    when {
+                                                        // WebView 在生成期间原地更新 DOM；只有原生阅读器需要替换整篇 HTML。
+                                                        sceneStreamingTranslation != null &&
+                                                            readingRenderer ==
+                                                                ReadingRendererPreference.NativeComponent ->
+                                                            sceneStreamingTranslation.translatedContent
+                                                        sceneTranslation != null ->
+                                                            sceneTranslation.translatedContent
+                                                        else -> content.text.orEmpty()
                                                     },
-                                                isOriginalContent = !isCurrentScene || !translationState.showTranslation,
+                                                isOriginalContent =
+                                                    if (!isCurrentScene) true
+                                                    else if (
+                                                        readingRenderer ==
+                                                            ReadingRendererPreference.NativeComponent
+                                                    ) {
+                                                        sceneStreamingTranslation == null &&
+                                                            sceneTranslation == null
+                                                    } else {
+                                                        sceneTranslation == null
+                                                    },
+                                                streamingTranslation = sceneStreamingTranslation,
                                                 nativeReaderAnchorState = nativeReaderAnchorState.takeIf { isCurrentScene },
                                                 webViewReaderAnchorState = webViewReaderAnchorState.takeIf { isCurrentScene },
                                                 readerEvidenceMarkerState = readerEvidenceMarkerState.takeIf { isCurrentScene },
@@ -981,14 +1010,17 @@ fun ReadingPage(
                                                 },
                                                 feedName = feedName,
                                                 title =
-                                                    if (isCurrentScene && translationState.showTranslation) {
-                                                        visibleTranslation?.translatedTitle
+                                                    if (isCurrentScene) {
+                                                        sceneStreamingTranslation?.translatedTitle
+                                                            ?: sceneTranslation?.translatedTitle
                                                             ?: title.toString()
-                                                    } else {
-                                                        title.toString()
-                                                    },
+                                                    } else title.toString(),
                                                 originalTitle =
-                                                    if (isCurrentScene && translationState.showTranslation && visibleTranslation != null) {
+                                                    if (
+                                                        isCurrentScene &&
+                                                            (sceneTranslation != null ||
+                                                                sceneStreamingTranslation?.translatedTitle != null)
+                                                    ) {
                                                         title.toString()
                                                     } else {
                                                         null
@@ -1027,7 +1059,9 @@ fun ReadingPage(
                                                         { selectedText ->
                                                             openArticleAssistant(
                                                                 selectedText = selectedText,
-                                                                selectedTextFromTranslation = visibleTranslation != null,
+                                                                selectedTextFromTranslation =
+                                                                    visibleTranslation != null ||
+                                                                        sceneStreamingTranslation != null,
                                                             )
                                                         }
                                                     } else {
@@ -1111,7 +1145,8 @@ fun ReadingPage(
             onSelectedText = { selectedText ->
                 openArticleAssistant(
                     selectedText = selectedText,
-                    selectedTextFromTranslation = visibleTranslation != null,
+                    selectedTextFromTranslation =
+                        visibleTranslation != null || activeStreamingTranslation != null,
                 )
             },
         )

@@ -43,16 +43,32 @@ class TranslationContentProcessor {
                 }
             TranslationDisplayMode.BILINGUAL ->
                 elements.zip(translatedTexts).forEach { (element, translated) ->
-                    element.after(
-                        Element("div")
-                            .addClass("origread-translation")
-                            .attr(
-                                "style",
-                                "margin:.35em 0 1em;padding:.65em .8em;border-left:3px solid currentColor;opacity:.82;",
-                            )
-                            .text(translated)
-                    )
+                    element.after(bilingualTranslationElement(translated))
                 }
+        }
+        return document.body().html()
+    }
+
+    /**
+     * 生成期间的渐进渲染：已到达译文的块立即替换（或追加双语译文），尚未到达的块保持原文。
+     * 与 [render] 使用同一套正文块选择与替换规则，完成后的最终结果仍由 [render] 生成。
+     */
+    fun renderProgressive(
+        prepared: PreparedContent,
+        translatedTexts: List<String?>,
+        mode: TranslationDisplayMode,
+    ): String {
+        val document = prepared.document.clone()
+        val elements = selectTranslationBlocks(document)
+        require(elements.size == translatedTexts.size) {
+            "正文翻译块数量不一致"
+        }
+        elements.zip(translatedTexts).forEach { (element, translated) ->
+            if (translated.isNullOrBlank()) return@forEach
+            when (mode) {
+                TranslationDisplayMode.TRANSLATED -> replaceWithTranslatedText(element, translated)
+                TranslationDisplayMode.BILINGUAL -> element.after(bilingualTranslationElement(translated))
+            }
         }
         return document.body().html()
     }
@@ -98,6 +114,15 @@ class TranslationContentProcessor {
         media.forEach(element::appendChild)
     }
 
+    private fun bilingualTranslationElement(translated: String): Element =
+        Element("div")
+            .addClass("origread-translation")
+            .attr(
+                "style",
+                "margin:.35em 0 1em;padding:.65em .8em;border-left:3px solid currentColor;opacity:.82;",
+            )
+            .text(translated)
+
     private fun selectTranslationBlocks(document: Document): List<Element> {
         val candidates =
             document.select("p, li, blockquote, h1, h2, h3, h4, h5, h6, figcaption, td, th")
@@ -116,4 +141,3 @@ class TranslationContentProcessor {
         private val SKIPPED_TAGS = setOf("pre", "code", "kbd", "samp", "script", "style")
     }
 }
-

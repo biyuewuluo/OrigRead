@@ -172,6 +172,8 @@ constructor(
     internal var translationRestoreJob: Job? = null
     internal var translationExpiryJob: Job? = null
     internal var translationRequestSerial: Long = 0L
+    /** 开始翻译前的展示状态；取消时恢复，避免流式中间结果被当成已完成译文。 */
+    internal var translationPreviousState: ReaderTranslationUiState? = null
 
     internal val _aiSummaryUiState = MutableStateFlow(ReaderAiSummaryUiState())
     val aiSummaryUiState = _aiSummaryUiState.asStateFlow()

@@ -45,6 +45,7 @@ import me.ash.reader.infrastructure.net.githubReleaseDownloadCandidates
 import me.ash.reader.infrastructure.preference.LocalReadingRenderer
 import me.ash.reader.infrastructure.preference.LocalReadingSubheadUpperCase
 import me.ash.reader.infrastructure.preference.ReadingRendererPreference
+import me.ash.reader.infrastructure.translation.TranslationStreamUpdate
 import me.ash.reader.ui.component.reader.LocalTextContentWidth
 import me.ash.reader.ui.component.reader.NativeReaderAnchorMap
 import me.ash.reader.ui.component.reader.NativeReaderAnchorState
@@ -99,6 +100,7 @@ fun Content(
     onNativeReaderUserDrag: (() -> Unit)? = null,
     onWebViewReaderUserDrag: (() -> Unit)? = null,
     webViewScrollState: WebViewReaderScrollState? = null,
+    streamingTranslation: TranslationStreamUpdate? = null,
 ) {
     val context = LocalContext.current
     val subheadUpperCase = LocalReadingSubheadUpperCase.current
@@ -275,6 +277,7 @@ fun Content(
                             sourceUrl = link,
                             isOriginalContent = isOriginalContent,
                             content = content,
+                            streamingTranslation = streamingTranslation,
                             refererDomain = link.extractDomain(),
                             onImageClick = onImageClick,
                             selectionActionLabel = selectedTextActionLabel.takeIf { onSelectedTextAction != null },

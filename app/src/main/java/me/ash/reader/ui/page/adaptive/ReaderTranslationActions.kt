@@ -35,7 +35,14 @@ internal fun ArticleListReaderViewModel.performStopTranslation() {
     translationRequestSerial++
     translationJob?.cancel()
     translationJob = null
-    _translationUiState.update { it.copy(isLoading = false, errorMessage = null) }
+    val previous = translationPreviousState
+    translationPreviousState = null
+    _translationUiState.value =
+        (previous ?: _translationUiState.value).copy(
+            isLoading = false,
+            errorMessage = null,
+            streamingTranslation = null,
+        )
 }
 
 /**
@@ -114,7 +121,13 @@ internal fun ArticleListReaderViewModel.performTranslateWithTarget(target: Trans
     val request = ReaderTranslationRequest(articleId, _readerState.value.title.orEmpty(), content,
         TranslationOwner(article.accountId, article.feedId, articleId), target, language, ++translationRequestSerial, state)
     // 先发布 loading，快速再次点击才能观察并取消正在进行的请求。
-    _translationUiState.value = state.copy(isLoading = true, errorMessage = null)
+    translationPreviousState = state
+    // 生成期间用流式译文替换当前展示；失败或取消时恢复本次请求前的展示。
+    _translationUiState.value = state.copy(
+        isLoading = true,
+        errorMessage = null,
+        streamingTranslation = null,
+    )
     translationJob = viewModelScope.launch { executeTranslation(request) }
 }
 
@@ -123,8 +136,17 @@ private suspend fun ArticleListReaderViewModel.executeTranslation(request: Reade
     try {
         val document = translationService.translateArticle(owner = request.owner,
             title = request.title, content = request.content, target = request.target,
-            targetLanguageOverride = request.language)
+            targetLanguageOverride = request.language,
+            onStreamUpdate = { update ->
+                // 回调来自网络线程；只有当前文章与请求代次仍有效时才发布预览。
+                if (isCurrentTranslation(request)) {
+                    _translationUiState.update { current ->
+                        if (current.isLoading) current.copy(streamingTranslation = update) else current
+                    }
+                }
+            })
         if (isCurrentTranslation(request) && document.target == request.target && document.targetLanguage == request.language) {
+            translationPreviousState = null
             _translationUiState.value = ReaderTranslationUiState(document = document, showTranslation = true,
                 errorMessage = if (document.cacheWriteFailed) "译文可阅读，但未能保存到本机" else null)
             scheduleStoredTranslationExpiry(document)
@@ -134,8 +156,14 @@ private suspend fun ArticleListReaderViewModel.executeTranslation(request: Reade
         throw error
     } catch (error: Exception) {
         // 普通翻译失败保留前次展示，仅当前请求允许写入错误。
-        if (isCurrentTranslation(request)) _translationUiState.value = request.previous.copy(
-            isLoading = false, errorMessage = error.message ?: "翻译失败")
+        if (isCurrentTranslation(request)) {
+            translationPreviousState = null
+            _translationUiState.value = request.previous.copy(
+                isLoading = false,
+                errorMessage = error.message ?: "翻译失败",
+                streamingTranslation = null,
+            )
+        }
     }
 }
 
@@ -157,6 +185,7 @@ internal fun ArticleListReaderViewModel.performClearTranslationError() {
 /** 正文或文章改变时取消翻译并清空旧展示。 */
 internal fun ArticleListReaderViewModel.resetTranslation() {
     translationRequestSerial++
+    translationPreviousState = null
     translationRestoreJob?.cancel()
     translationRestoreJob = null
     translationExpiryJob?.cancel()

@@ -140,6 +140,18 @@ data class TranslationDocument(
         get() = (target as? TranslationTarget.Traditional)?.provider
 }
 
+/**
+ * AI 全文翻译生成期间的增量快照。
+ * `translatedBlocks` 与准备后的正文块一一对应，null 表示该块尚未收到译文；
+ * `translatedContent` 是当前显示模式下的渐进渲染结果（未到达的块保持原文）。
+ */
+data class TranslationStreamUpdate(
+    val translatedTitle: String?,
+    val translatedBlocks: List<String?>,
+    val displayMode: TranslationDisplayMode,
+    val translatedContent: String,
+)
+
 enum class TranslationErrorCode {
     EMPTY_CONTENT,
     PROVIDER_DISABLED,
@@ -158,4 +170,3 @@ class TranslationException(
     message: String,
     cause: Throwable? = null,
 ) : Exception(message, cause)
-

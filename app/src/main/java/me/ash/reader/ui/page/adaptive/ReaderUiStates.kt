@@ -8,6 +8,7 @@ import me.ash.reader.infrastructure.ai.AiSummaryDocument
 import me.ash.reader.infrastructure.ai.AiSummaryProgressStage
 import me.ash.reader.infrastructure.content.FullContentFailureReason
 import me.ash.reader.infrastructure.translation.TranslationDocument
+import me.ash.reader.infrastructure.translation.TranslationStreamUpdate
 
 data class FlowUiState(val pagerData: PagerData, val nextFilterState: FilterState? = null)
 
@@ -38,6 +39,8 @@ data class ReaderTranslationUiState(
     val document: TranslationDocument? = null,
     val showTranslation: Boolean = false,
     val errorMessage: String? = null,
+    /** AI 翻译生成期间的实时译文快照；完成后由 [document] 替换。 */
+    val streamingTranslation: TranslationStreamUpdate? = null,
 )
 
 data class ReaderState(

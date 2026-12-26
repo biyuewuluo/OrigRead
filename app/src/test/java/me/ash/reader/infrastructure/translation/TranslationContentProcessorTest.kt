@@ -59,5 +59,37 @@ class TranslationContentProcessorTest {
         assertTrue(result.contains("你好世界"))
         assertTrue(result.contains("origread-translation"))
     }
-}
 
+    @Test
+    fun `progressive translated mode only replaces blocks that have arrived`() {
+        val prepared = processor.prepare("<p>First</p><p>Second</p>")
+
+        val result =
+            processor.renderProgressive(
+                prepared,
+                listOf("第一段", null),
+                TranslationDisplayMode.TRANSLATED,
+            )
+
+        assertTrue(result.contains("第一段"))
+        assertFalse(result.contains("First"))
+        assertTrue(result.contains("Second"))
+    }
+
+    @Test
+    fun `progressive bilingual mode does not duplicate blocks without translation`() {
+        val prepared = processor.prepare("<p>First</p><p>Second</p>")
+
+        val result =
+            processor.renderProgressive(
+                prepared,
+                listOf("第一段", null),
+                TranslationDisplayMode.BILINGUAL,
+            )
+
+        assertTrue(result.contains("First"))
+        assertTrue(result.contains("第一段"))
+        assertTrue(result.contains("Second"))
+        org.junit.Assert.assertEquals(1, "origread-translation".toRegex().findAll(result).count())
+    }
+}

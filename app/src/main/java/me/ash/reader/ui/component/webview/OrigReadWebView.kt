@@ -40,6 +40,7 @@ import me.ash.reader.infrastructure.preference.LocalReadingTextHorizontalPadding
 import me.ash.reader.infrastructure.preference.LocalReadingTextLetterSpacing
 import me.ash.reader.infrastructure.preference.LocalReadingTextLineHeight
 import me.ash.reader.infrastructure.preference.ReadingFontsPreference
+import me.ash.reader.infrastructure.translation.TranslationStreamUpdate
 import me.ash.reader.ui.component.reader.ReaderEvidenceMarkerSnapshot
 import me.ash.reader.ui.component.reader.ReaderEvidenceMarkerNavigationTarget
 import me.ash.reader.ui.component.reader.readerEvidenceMarkerDisplayOrder
@@ -55,6 +56,7 @@ fun OrigReadWebView(
     sourceUrl: String? = null,
     isOriginalContent: Boolean = true,
     content: String,
+    streamingTranslation: TranslationStreamUpdate? = null,
     refererDomain: String? = null,
     onImageClick: ((imgUrl: String, altText: String) -> Unit)? = null,
     selectionActionLabel: String? = null,
@@ -141,9 +143,11 @@ fun OrigReadWebView(
             boldCharacters = boldCharacters.value,
         )
     val renderGuard = remember { WebViewRenderGuard() }
+    val streamingTranslationApplier = remember { StreamingTranslationWebApplier() }
     val currentArticleId by rememberUpdatedState(articleId)
     val currentMarkerSnapshot by rememberUpdatedState(markerSnapshot)
     val currentEvidenceMarkerClick by rememberUpdatedState(onEvidenceMarkerClick)
+    val currentStreamingTranslation by rememberUpdatedState(streamingTranslation)
     val citationScrollScope = rememberCoroutineScope()
     val webViewTopInScrollContentPx = remember { mutableIntStateOf(0) }
     val density = LocalDensity.current.density
@@ -194,6 +198,15 @@ fun OrigReadWebView(
                                                 requestId == generation &&
                                                     renderGuard.markDocumentReady(generation)
                                             ) {
+                                                currentStreamingTranslation?.let { update ->
+                                                    streamingTranslationApplier.nextScript(
+                                                        update = update,
+                                                        generation = generation,
+                                                        documentReady = true,
+                                                    )?.let { script ->
+                                                        view.evaluateJavascript(script, null)
+                                                    }
+                                                }
                                                 (view as? ArticleSelectionWebView)?.let {
                                                     currentViewportScrollState?.markDocumentReady(it)
                                                 }
@@ -222,6 +235,13 @@ fun OrigReadWebView(
                 if (appliedViewportInsets.value != viewportInsets) {
                     appliedViewportInsets.value = viewportInsets
                     applyReaderViewportInsets(viewportInsets)
+                }
+                if (
+                    currentStreamingTranslation == null &&
+                        streamingTranslationApplier.consumeApplied()
+                ) {
+                    // 流式预览直接改写过 DOM；流式取消或没有进入最终译文时，必须按原始正文重载一次。
+                    renderGuard.reset()
                 }
                 val nextGeneration = renderGuard.beginReload(renderSpec)
                 if (nextGeneration != null || boundReaderAnchorState.value !== readerAnchorState) {
@@ -293,6 +313,17 @@ fun OrigReadWebView(
                         "UTF-8",
                         null,
                     )
+                }
+                if (nextGeneration == null && renderGuard.isDocumentReady) {
+                    currentStreamingTranslation?.let { update ->
+                        streamingTranslationApplier.nextScript(
+                            update = update,
+                            generation = renderGuard.currentGeneration,
+                            documentReady = true,
+                        )?.let { script ->
+                            evaluateJavascript(script, null)
+                        }
+                    }
                 }
             }
         },
